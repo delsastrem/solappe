@@ -47,6 +47,8 @@ export default function Admin() {
   const [resumenMeses, setResumenMeses] = useState([]);
   const [mesResumenSeleccionado, setMesResumenSeleccionado] = useState(null);
   const [solicitudesPendientes, setSolicitudesPendientes] = useState([]);
+  // Pendientes de OTROS empleados (el admin puede resolverlas en su nombre)
+  const [solicitudesOtros, setSolicitudesOtros] = useState([]);
   // Cambios agrupados por mes
   const [cambiosPorMes, setCambiosPorMes] = useState([]);
   const [mesCambioSeleccionado, setMesCambioSeleccionado] = useState(null);
@@ -208,6 +210,11 @@ export default function Admin() {
     const snap = await getDocs(collection(db, "solicitudesCambio"));
     const todas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     setSolicitudesPendientes(todas.filter(s => s.receptorId === user.uid && s.estado === "pendiente"));
+    setSolicitudesOtros(
+      todas
+        .filter(s => s.receptorId !== user.uid && s.estado === "pendiente")
+        .sort((a, b) => new Date(a.creadoEn) - new Date(b.creadoEn)) // las más viejas primero
+    );
   };
 
   // Cargar historial agrupado por mes
@@ -378,29 +385,39 @@ export default function Admin() {
   };
 
   const responderSolicitud = async (solicitud, aceptar) => {
+    // Si el admin responde por otra persona, pedir confirmación y dejar registro
+    const enNombreDeOtro = solicitud.receptorId !== user?.uid;
+    if (enNombreDeOtro) {
+      const rec = mapaEmpleados[solicitud.receptorId];
+      const nombreRec = rec ? `${rec.apellido}, ${rec.nombre}` : "el receptor";
+      if (!confirm(`¿${aceptar ? "APROBAR" : "RECHAZAR"} este cambio en nombre de ${nombreRec}?`)) return;
+    }
     setProcesando(solicitud.id);
     try {
       if (aceptar) {
         const snapAsigOrigen = await getDoc(doc(db, "asignaciones", solicitud.asigIdOrigen));
         const snapAsigDestino = await getDoc(doc(db, "asignaciones", solicitud.asigIdDestino));
-        if (snapAsigOrigen.exists() && snapAsigDestino.exists()) {
-          const diasOrigen = snapAsigOrigen.data().dias;
-          const diasDestino = snapAsigDestino.data().dias;
-          const diaAQuitar = diasOrigen.find(d => d.label === solicitud.labelOrigen && d.turno === solicitud.turnoOrigen);
-          const diaADar = diasDestino.find(d => d.label === solicitud.labelDestino && d.turno === solicitud.turnoDestino);
-          if (diaAQuitar && diaADar) {
-            const nuevosDiasOrigen = diasOrigen.filter(d => !(d.label === solicitud.labelOrigen && d.turno === solicitud.turnoOrigen));
-            nuevosDiasOrigen.push(diaADar);
-            const nuevosDiasDestino = diasDestino.filter(d => !(d.label === solicitud.labelDestino && d.turno === solicitud.turnoDestino));
-            nuevosDiasDestino.push(diaAQuitar);
-            await updateDoc(doc(db, "asignaciones", solicitud.asigIdOrigen), { dias: nuevosDiasOrigen });
-            await updateDoc(doc(db, "asignaciones", solicitud.asigIdDestino), { dias: nuevosDiasDestino });
-          }
+        if (!snapAsigOrigen.exists() || !snapAsigDestino.exists()) {
+          throw new Error("No se encontró la asignación de alguno de los dos (¿se regeneró la distribución?). No se aplicó el cambio.");
         }
+        const diasOrigen = snapAsigOrigen.data().dias;
+        const diasDestino = snapAsigDestino.data().dias;
+        const diaAQuitar = diasOrigen.find(d => d.label === solicitud.labelOrigen && d.turno === solicitud.turnoOrigen);
+        const diaADar = diasDestino.find(d => d.label === solicitud.labelDestino && d.turno === solicitud.turnoDestino);
+        if (!diaAQuitar || !diaADar) {
+          throw new Error("Alguno de los dos días ya no está asignado a esa persona (pudo haber cambiado desde que se pidió). No se aplicó el cambio: rechazá la solicitud y que la pidan de nuevo.");
+        }
+        const nuevosDiasOrigen = diasOrigen.filter(d => !(d.label === solicitud.labelOrigen && d.turno === solicitud.turnoOrigen));
+        nuevosDiasOrigen.push(diaADar);
+        const nuevosDiasDestino = diasDestino.filter(d => !(d.label === solicitud.labelDestino && d.turno === solicitud.turnoDestino));
+        nuevosDiasDestino.push(diaAQuitar);
+        await updateDoc(doc(db, "asignaciones", solicitud.asigIdOrigen), { dias: nuevosDiasOrigen });
+        await updateDoc(doc(db, "asignaciones", solicitud.asigIdDestino), { dias: nuevosDiasDestino });
       }
       await updateDoc(doc(db, "solicitudesCambio", solicitud.id), {
         estado: aceptar ? "aceptado" : "rechazado",
         respondidoEn: new Date().toISOString(),
+        ...(enNombreDeOtro ? { resueltoPorAdminId: user.uid } : {}),
       });
       cargarSolicitudes();
       cargarCambios();
@@ -696,14 +713,16 @@ export default function Admin() {
     return p;
   };
 
+  const totalPendientesCambios = solicitudesPendientes.length + solicitudesOtros.length;
+
   const labelTab = (s) => {
     if (s === "empleados") return "👥 Empleados";
     if (s === "inscripciones") return "📋 Inscripciones";
     if (s === "calendario") return "📅 Calendario";
     if (s === "resumen") return "📊 Resumen";
     if (s === "asistencia") return "✅ Asistencia";
-    if (s === "cambios") return solicitudesPendientes.length > 0
-      ? `🔄 Cambios (${solicitudesPendientes.length})`
+    if (s === "cambios") return totalPendientesCambios > 0
+      ? `🔄 Cambios (${totalPendientesCambios})`
       : "🔄 Cambios";
     if (s === "coordinadores") return "⭐ Coordinadores";
     return "🔑 Mi cuenta";
@@ -774,7 +793,7 @@ export default function Admin() {
   const mapaEmpleados = {};
   empleados.forEach(e => { mapaEmpleados[e.id] = e; });
 
-  const renderSolicitudCard = (s, conBotones = false) => {
+  const renderSolicitudCard = (s, conBotones = false, comoAdmin = false) => {
     const solicitante = mapaEmpleados[s.solicitanteId];
     const receptor = mapaEmpleados[s.receptorId];
     return (
@@ -789,6 +808,11 @@ export default function Admin() {
               {" → "}
               <strong>{receptor ? `${receptor.apellido}, ${receptor.nombre}` : "..."}</strong>
             </p>
+            {comoAdmin && (
+              <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 6, background: "#fef3cd", color: "#856404" }}>
+                ⏳ Pendiente
+              </span>
+            )}
             {!conBotones && (
               <span style={{
                 fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 6,
@@ -805,6 +829,15 @@ export default function Admin() {
           {!conBotones && s.respondidoEn && (
             <p style={{ fontSize: 11, color: "#aaa", marginTop: 4 }}>
               {new Date(s.respondidoEn).toLocaleDateString("es-AR")}
+              {s.resueltoPorAdminId && (() => {
+                const adm = mapaEmpleados[s.resueltoPorAdminId];
+                return ` · resuelto por admin${adm ? ` (${adm.apellido})` : ""}`;
+              })()}
+            </p>
+          )}
+          {comoAdmin && s.creadoEn && (
+            <p style={{ fontSize: 11, color: "#aaa", marginTop: 4 }}>
+              Enviada el {new Date(s.creadoEn).toLocaleDateString("es-AR")}
             </p>
           )}
         </div>
@@ -976,7 +1009,7 @@ export default function Admin() {
             style={{
               ...styles.tab,
               ...(seccion === s ? styles.tabActivo : {}),
-              ...(s === "cambios" && solicitudesPendientes.length > 0 ? styles.tabAlerta : {}),
+              ...(s === "cambios" && totalPendientesCambios > 0 ? styles.tabAlerta : {}),
             }}
             onClick={() => setSeccion(s)}
           >
@@ -1499,6 +1532,27 @@ export default function Admin() {
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                   {solicitudesPendientes.map(s => renderSolicitudCard(s, true))}
+                </div>
+              )}
+            </div>
+
+            {/* Pendientes de otros empleados: el admin puede resolverlas por ellos */}
+            <div style={styles.card}>
+              <h2 style={styles.cardTitle}>
+                🛠️ Pendientes de otros empleados
+                <span style={{ fontSize: 12, fontWeight: 400, color: "#999", marginLeft: 8 }}>
+                  ({solicitudesOtros.length})
+                </span>
+              </h2>
+              <p style={{ fontSize: 12, color: "#999", marginBottom: 12, fontStyle: "italic" }}>
+                Si alguien no puede responder desde su celular, podés aprobar o rechazar el cambio por esa persona.
+                Al aprobar se intercambian los días igual que si lo hiciera ella.
+              </p>
+              {solicitudesOtros.length === 0 ? (
+                <div style={styles.aviso}>No hay solicitudes pendientes de otros empleados.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {solicitudesOtros.map(s => renderSolicitudCard(s, true, true))}
                 </div>
               )}
             </div>
