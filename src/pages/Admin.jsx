@@ -12,6 +12,14 @@ import { guardarCoordinador, quitarCoordinador, getCoordinadoresMes, getResumenC
 
 const ESPECIALIDADES = ["MONTAJE", "AVIONICA", "MOTORES", "RADIO", "SCO"];
 
+// Fecha local en formato "YYYY-MM-DD" (el que usa <input type="date">)
+const fechaAString = (f) =>
+  `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, "0")}-${String(f.getDate()).padStart(2, "0")}`;
+const stringAFecha = (str) => {
+  const [a, m, d] = str.split("-").map(Number);
+  return new Date(a, m - 1, d);
+};
+
 export default function Admin() {
   const [empleados, setEmpleados] = useState([]);
   const [nombre, setNombre] = useState("");
@@ -44,10 +52,10 @@ export default function Admin() {
   const [mesCambioSeleccionado, setMesCambioSeleccionado] = useState(null);
   const [visiblesPorMes, setVisiblesPorMes] = useState({});
   const [procesando, setProcesando] = useState(null);
-  const [diasAsistencia, setDiasAsistencia] = useState([]);
+  const [asignacionesTodas, setAsignacionesTodas] = useState([]);
   const [asistencias, setAsistencias] = useState({});
   const [reemplazante, setReemplazante] = useState({});
-  const [diaSeleccionado, setDiaSeleccionado] = useState(null);
+  const [fechaAsistencia, setFechaAsistencia] = useState(""); // "YYYY-MM-DD"
   const [ratios, setRatios] = useState({});
   const [ratioPropio, setRatioPropio] = useState(null);
   const [editandoEsp, setEditandoEsp] = useState(null);
@@ -316,37 +324,23 @@ export default function Admin() {
     }
   };
 
+  // Lee asignaciones y asistencias UNA sola vez; los días se calculan en memoria
   const cargarAsistencia = async () => {
-    const dias = [];
-    for (let i = 0; i < 3; i++) {
-      const fecha = new Date(ahora);
-      fecha.setDate(ahora.getDate() - i);
-      const diaNum = fecha.getDate();
-      const mesNum = fecha.getMonth() + 1;
-      const anioNum = fecha.getFullYear();
-      const label = `${diaNum}/${mesNum}`;
-      const key = `${anioNum}-${mesNum}-${diaNum}`;
-      const snapAsig = await getDocs(collection(db, "asignaciones"));
-      const asignados = [];
-      snapAsig.docs.forEach(d => {
-        const data = d.data();
-        data.dias.forEach(dia => {
-          const fechaDia = new Date(dia.fecha);
-          if (fechaDia.getDate() === diaNum && fechaDia.getMonth() + 1 === mesNum && fechaDia.getFullYear() === anioNum) {
-            asignados.push({ empleadoId: data.empleadoId, turno: dia.turno, label: dia.label });
-          }
-        });
-      });
-      dias.push({ fecha, diaNum, mesNum, anioNum, label, key, asignados });
-    }
-    setDiasAsistencia(dias);
-    setDiaSeleccionado(dias[0]?.key);
+    const snapAsig = await getDocs(collection(db, "asignaciones"));
+    setAsignacionesTodas(snapAsig.docs.map(d => d.data()));
     const snapAsis = await getDocs(collection(db, "asistencias"));
     const mapaAsis = {};
     snapAsis.docs.forEach(d => { mapaAsis[d.id] = d.data(); });
     setAsistencias(mapaAsis);
+    setFechaAsistencia(prev => prev || fechaAString(new Date()));
+  };
 
-
+  const moverFechaAsistencia = (delta) => {
+    if (!fechaAsistencia) return;
+    const f = stringAFecha(fechaAsistencia);
+    f.setDate(f.getDate() + delta);
+    if (f > new Date()) return; // no se confirma asistencia de días futuros
+    setFechaAsistencia(fechaAString(f));
   };
 
   const toggleConfirmado = async (diaKey, empleadoId) => {
@@ -598,13 +592,6 @@ export default function Admin() {
     setCoordinadoresMes(mapa);
   };
 
-  const cargarCoordinadoresAsistencia = async () => {
-    const mesActual = ahora.getMonth() + 1;
-    const anioActual = ahora.getFullYear();
-    const mapa = await getCoordinadoresMes(anioActual, mesActual);
-    setCoordinadoresAsistencia(mapa);
-  };
-
   const cargarResumenCoord = async () => {
     const conteo = await getResumenCoordinadores();
     setResumenCoord(conteo);
@@ -625,8 +612,17 @@ export default function Admin() {
   }, [coordMes, coordAnio]);
   useEffect(() => {
     if (seccion === "coordinadores") { cargarCoordinadoresMes(); cargarResumenCoord(); }
-    if (seccion === "asistencia") cargarCoordinadoresAsistencia();
   }, [seccion]);
+
+  // Coordinador del día: se carga el mes de la fecha elegida en Asistencia
+  useEffect(() => {
+    if (seccion !== "asistencia" || !fechaAsistencia) return;
+    let cancelado = false;
+    const [a, m] = fechaAsistencia.split("-").map(Number);
+    setCoordinadoresAsistencia({});
+    getCoordinadoresMes(a, m).then(mapa => { if (!cancelado) setCoordinadoresAsistencia(mapa); });
+    return () => { cancelado = true; };
+  }, [seccion, fechaAsistencia.slice(0, 7)]);
 
   const handleGuardarCoordinador = async () => {
     if (!diaCoordSel) { setMensajeCoord("Seleccioná un día"); return; }
@@ -826,10 +822,31 @@ export default function Admin() {
     );
   };
 
-  const diaActual = diasAsistencia.find(d => d.key === diaSeleccionado);
+  // Día de asistencia seleccionado (calculado en memoria a partir de las asignaciones)
+  let diaActual = null;
+  if (fechaAsistencia) {
+    const fecha = stringAFecha(fechaAsistencia);
+    const diaNum = fecha.getDate();
+    const mesNum = fecha.getMonth() + 1;
+    const anioNum = fecha.getFullYear();
+    const asignados = [];
+    asignacionesTodas.forEach(data => {
+      (data.dias || []).forEach(dia => {
+        const fd = new Date(dia.fecha);
+        if (fd.getDate() === diaNum && fd.getMonth() + 1 === mesNum && fd.getFullYear() === anioNum) {
+          asignados.push({ empleadoId: data.empleadoId, turno: dia.turno, label: dia.label });
+        }
+      });
+    });
+    diaActual = {
+      fecha, diaNum, mesNum, anioNum, asignados,
+      label: `${diaNum}/${mesNum}`,
+      key: `${anioNum}-${mesNum}-${diaNum}`,
+    };
+  }
   const reemplazantesDelDia = diaActual
     ? Object.entries(asistencias)
-      .filter(([k, v]) => k.startsWith(diaActual.key) && v.esReemplazante)
+      .filter(([, v]) => v.diaKey === diaActual.key && v.esReemplazante)
       .map(([k, v]) => ({ docId: k, ...v }))
     : [];
 
@@ -1288,22 +1305,32 @@ export default function Admin() {
         {seccion === "asistencia" && (
           <div style={styles.card}>
             <h2 style={styles.cardTitle}>✅ Control de asistencia</h2>
-            <div style={styles.diasSelectorRow}>
-              {diasAsistencia.map(d => {
-                const nombreDia = d.fecha.toLocaleString("es-AR", { weekday: "short" });
-                const esHoy = d.diaNum === ahora.getDate() && d.mesNum === ahora.getMonth() + 1;
-                return (
-                  <button
-                    key={d.key}
-                    style={{ ...styles.diaBtn, ...(diaSeleccionado === d.key ? styles.diaBtnActivo : {}) }}
-                    onClick={() => setDiaSeleccionado(d.key)}
-                  >
-                    <span style={{ fontSize: 11, textTransform: "capitalize" }}>{nombreDia}</span>
-                    <span style={{ fontWeight: 800, fontSize: 18 }}>{d.diaNum}</span>
-                    {esHoy && <span style={{ fontSize: 10, color: "#27ae60" }}>Hoy</span>}
-                  </button>
-                );
-              })}
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+              <button style={{ ...styles.botonSecundario, padding: "10px 14px" }} onClick={() => moverFechaAsistencia(-1)}>◀</button>
+              <input
+                type="date"
+                style={{ ...styles.input, width: "auto", minWidth: 160 }}
+                value={fechaAsistencia}
+                max={fechaAString(new Date())}
+                onChange={e => { if (e.target.value) setFechaAsistencia(e.target.value); }}
+              />
+              <button
+                style={{ ...styles.botonSecundario, padding: "10px 14px", opacity: fechaAsistencia >= fechaAString(new Date()) ? 0.4 : 1 }}
+                onClick={() => moverFechaAsistencia(1)}
+                disabled={fechaAsistencia >= fechaAString(new Date())}
+              >▶</button>
+              <button
+                style={{ ...styles.botonSecundario, background: "#27ae60", padding: "10px 14px" }}
+                onClick={() => setFechaAsistencia(fechaAString(new Date()))}
+              >Hoy</button>
+              {diaActual && (
+                <span style={{ fontSize: 14, fontWeight: 700, color: "#1a1a2e", textTransform: "capitalize" }}>
+                  {diaActual.fecha.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+                  {getTurnoParaDia(diaActual.fecha) === "franco" && (
+                    <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: "#999" }}>(día franco)</span>
+                  )}
+                </span>
+              )}
             </div>
             {diaActual && (
               <>
