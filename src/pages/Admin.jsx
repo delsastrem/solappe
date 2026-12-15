@@ -8,6 +8,7 @@ import { createUserWithEmailAndPassword } from "firebase/auth";
 import { distribuir, distribuirAmbasQuincenas, getTurnoParaDia } from "../utils/distribucion";
 import Calendario from "./Calendario";
 import { enviarAviso, marcarLeido, suscribirAvisos } from "../utils/avisos";
+import { suscribirNotificaciones, estadoNotificaciones } from "../utils/notificaciones";
 import { guardarCoordinador, quitarCoordinador, getCoordinadoresMes, getResumenCoordinadores } from "../utils/coordinadores";
 
 const ESPECIALIDADES = ["MONTAJE", "AVIONICA", "MOTORES", "RADIO", "SCO"];
@@ -88,6 +89,11 @@ export default function Admin() {
   const [mensajeAviso, setMensajeAviso] = useState("");
   const campanaRef = useRef(null);
 
+  // Notificaciones push de este dispositivo
+  const [permisoNotif, setPermisoNotif] = useState(estadoNotificaciones());
+  const [activandoNotif, setActivandoNotif] = useState(false);
+  const [mensajeNotif, setMensajeNotif] = useState("");
+
   const user = auth.currentUser;
   const ahora = new Date();
   const mes = ahora.getMonth() + 1;
@@ -98,6 +104,23 @@ export default function Admin() {
     .toLocaleString("es-AR", { month: "long" });
 
   const noLeidas = notificaciones.filter(n => !n.leidoPor?.includes(user?.uid));
+
+  // Si el permiso ya estaba dado, registrar/renovar el token de este dispositivo en silencio
+  useEffect(() => {
+    if (user && estadoNotificaciones() === "granted") suscribirNotificaciones(user.uid);
+  }, []);
+
+  const activarNotificaciones = async () => {
+    if (!user) return;
+    setActivandoNotif(true);
+    setMensajeNotif("");
+    const r = await suscribirNotificaciones(user.uid, { pedirPermiso: true });
+    setPermisoNotif(estadoNotificaciones());
+    if (r.ok) setMensajeNotif("✓ Notificaciones activadas en este dispositivo");
+    else if (r.estado === "denied") setMensajeNotif("Las notificaciones están bloqueadas para esta app.");
+    else setMensajeNotif(`No se pudieron activar${r.error ? `: ${r.error}` : "."}`);
+    setActivandoNotif(false);
+  };
 
   useEffect(() => {
     const handleResize = () => setMobile(window.innerWidth < 640);
@@ -952,6 +975,14 @@ export default function Admin() {
 
   return (
     <div style={styles.container}>
+      {permisoNotif === "default" && (
+        <div
+          style={{ background: "#fff3cd", border: "1px solid #f39c12", color: "#856404", padding: "12px 16px", textAlign: "center", fontSize: 14, fontWeight: 600, cursor: "pointer" }}
+          onClick={activarNotificaciones}
+        >
+          {activandoNotif ? "Activando..." : "🔔 Activá las notificaciones para enterarte de cambios y distribuciones. Tocá acá."}
+        </div>
+      )}
       {solicitudesPendientes.length > 0 && seccion !== "cambios" && (
         <div style={styles.banner} onClick={() => setSeccion("cambios")}>
           🔔 Tenés {solicitudesPendientes.length} solicitud{solicitudesPendientes.length > 1 ? "es" : ""} de cambio pendiente{solicitudesPendientes.length > 1 ? "s" : ""}. Tocá para ver.
@@ -1893,6 +1924,37 @@ export default function Admin() {
             {empleadoActual && (
               <p style={{ color: "#666", marginBottom: 16, fontSize: 14 }}>
                 <strong>{empleadoActual.apellido}, {empleadoActual.nombre}</strong>
+              </p>
+            )}
+            <div style={{ ...styles.ratioBox, flexWrap: "wrap", gap: 8 }}>
+              <span style={styles.ratioTitulo}>🔔 Notificaciones</span>
+              <span style={{
+                fontSize: 13, fontWeight: 700,
+                color: permisoNotif === "granted" ? "#27ae60" : permisoNotif === "default" ? "#f39c12" : "#e74c3c",
+              }}>
+                {permisoNotif === "granted" ? "Activadas en este dispositivo"
+                  : permisoNotif === "default" ? "Sin activar"
+                    : permisoNotif === "denied" ? "Bloqueadas"
+                      : "No disponibles en este navegador"}
+              </span>
+              {(permisoNotif === "default" || permisoNotif === "granted") && (
+                <button
+                  style={{ background: "#3f51b5", color: "white", border: "none", padding: "8px 14px", borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: "pointer" }}
+                  onClick={activarNotificaciones}
+                  disabled={activandoNotif}
+                >
+                  {activandoNotif ? "..." : permisoNotif === "granted" ? "Volver a registrar" : "Activar"}
+                </button>
+              )}
+            </div>
+            {mensajeNotif && (
+              <p style={{ fontSize: 13, marginBottom: 8, color: mensajeNotif.startsWith("✓") ? "#27ae60" : "#e74c3c", fontWeight: 500 }}>
+                {mensajeNotif}
+              </p>
+            )}
+            {permisoNotif === "denied" && (
+              <p style={{ fontSize: 12, color: "#666", marginBottom: 8 }}>
+                Para activarlas: en Chrome tocá el candado 🔒 (o los tres puntos → Configuración del sitio) → Notificaciones → Permitir, y volvé a abrir la app.
               </p>
             )}
             {ratioPropio && (

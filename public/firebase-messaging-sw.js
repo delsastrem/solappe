@@ -1,34 +1,36 @@
+// Service worker de notificaciones push (FCM) de solAPPe.
+// La config llega como parámetros de la URL con la que se registra el SW
+// (ver src/utils/notificaciones.js). Se inicializa al ARRANCAR el SW: así la
+// notificación llega también con la app cerrada, cuando el SW se reinicia solo.
+
+// Al tocar la notificación, abrir o enfocar la app.
+// (Se registra ANTES de inicializar FCM para que corra siempre.)
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((lista) => {
+      for (const c of lista) {
+        if ("focus" in c) return c.focus();
+      }
+      return clients.openWindow("/");
+    })
+  );
+});
+
 importScripts("https://www.gstatic.com/firebasejs/12.0.0/firebase-app-compat.js");
 importScripts("https://www.gstatic.com/firebasejs/12.0.0/firebase-messaging-compat.js");
 
-let messaging = null;
+const params = new URL(self.location.href).searchParams;
 
-// Recibe la config de firebase desde el frontend
-self.addEventListener("message", (event) => {
-  if (event.data?.type === "FIREBASE_CONFIG") {
-    const c = event.data.config;
-
-    if (!firebase.apps.length) {
-      firebase.initializeApp({
-        apiKey: c.FIREBASE_API_KEY,
-        authDomain: c.FIREBASE_AUTH_DOMAIN,
-        projectId: c.FIREBASE_PROJECT_ID,
-        storageBucket: c.FIREBASE_STORAGE_BUCKET,
-        messagingSenderId: c.FIREBASE_MESSAGING_SENDER_ID,
-        appId: c.FIREBASE_APP_ID,
-      });
-    }
-
-    messaging = firebase.messaging();
-
-    messaging.onBackgroundMessage((payload) => {
-      console.log("[SW] Notificación en background:", payload);
-      const { title, body, icon } = payload.notification;
-      self.registration.showNotification(title, {
-        body,
-        icon: icon || "/favicon.svg",
-        badge: "/favicon.svg",
-      });
-    });
-  }
+firebase.initializeApp({
+  apiKey: params.get("apiKey"),
+  authDomain: params.get("authDomain"),
+  projectId: params.get("projectId"),
+  storageBucket: params.get("storageBucket"),
+  messagingSenderId: params.get("messagingSenderId"),
+  appId: params.get("appId"),
 });
+
+// Con esto FCM muestra solo las notificaciones que llegan con la app cerrada
+// o en segundo plano (mensajes con payload "notification", como los de las functions).
+firebase.messaging();
