@@ -20,16 +20,18 @@ async function getTokensDeUsuario(uid) {
 // ─────────────────────────────────────────────
 // HELPER: enviar notificacion a un usuario
 // ─────────────────────────────────────────────
+// Devuelve "ok" (al menos un dispositivo recibió el envío), "sin-token"
+// (la persona no activó notificaciones) o "fallo" (todos los envíos fallaron).
 async function notificarUsuario(uid, title, body) {
   const tokens = await getTokensDeUsuario(uid);
-  if (!tokens.length) return;
+  if (!tokens.length) return "sin-token";
 
   const mensajes = tokens.map((token) => ({
     token,
     notification: { title, body },
     webpush: {
       notification: {
-        icon: "https://solappe.vercel.app/favicon.svg",
+        icon: "https://solappe.vercel.app/icons/icon-192.png",
         badge: "https://solappe.vercel.app/favicon.svg",
       },
     },
@@ -37,15 +39,20 @@ async function notificarUsuario(uid, title, body) {
 
   const resultados = await messaging.sendEach(mensajes);
 
-  // Limpiar tokens inválidos de Firestore
+  // Limpiar tokens inválidos de Firestore (y dejar el motivo en el log)
   const tokensInvalidos = [];
   resultados.responses.forEach((res, i) => {
-    if (!res.success) tokensInvalidos.push(tokens[i]);
+    if (!res.success) {
+      tokensInvalidos.push(tokens[i]);
+      console.warn(`Push fallido para ${uid}: ${res.error?.code || "?"} - ${res.error?.message || ""}`);
+    }
   });
   if (tokensInvalidos.length) {
     const tokensValidos = tokens.filter((t) => !tokensInvalidos.includes(t));
     await db.collection("empleados").doc(uid).update({ fcmTokens: tokensValidos });
   }
+
+  return resultados.successCount > 0 ? "ok" : "fallo";
 }
 
 // ─────────────────────────────────────────────
@@ -172,23 +179,42 @@ exports.notificarAvisoBroadcast = onDocumentCreated(
     const data = event.data?.data();
     if (!data) return;
 
-    const { mensaje } = data;
+    const { mensaje, titulo, destinatarios } = data;
+    const aTodos = !Array.isArray(destinatarios) || destinatarios.length === 0;
 
-    // Obtener todos los empleados con sus tokens
-    const snapEmpleados = await db.collection("empleados").get();
+    // Destinatarios: los elegidos, o todos los empleados
+    let uids;
+    if (aTodos) {
+      const snapEmpleados = await db.collection("empleados").get();
+      uids = snapEmpleados.docs.map((d) => d.id);
+    } else {
+      uids = destinatarios;
+    }
 
-    const promesas = [];
-    snapEmpleados.forEach((docSnap) => {
-      promesas.push(
-        notificarUsuario(
-          docSnap.id,
-          "📢 Aviso de solAPPe",
-          mensaje
-        )
-      );
-    });
+    const tituloFinal = titulo || (aTodos ? "📢 Aviso de solAPPe" : "📩 Mensaje de solAPPe");
 
-    await Promise.all(promesas);
-    console.log(`Aviso enviado a ${promesas.length} usuarios`);
+    // Enviar y guardar el resultado de cada persona (el panel de admin lo muestra como acuse)
+    const envio = {};
+    await Promise.all(
+      uids.map(async (uid) => {
+        try {
+          envio[uid] = await notificarUsuario(uid, tituloFinal, mensaje);
+        } catch (err) {
+          console.error(`Error enviando a ${uid}:`, err);
+          envio[uid] = "fallo";
+        }
+      })
+    );
+
+    const valores = Object.values(envio);
+    const resumen = {
+      total: valores.length,
+      ok: valores.filter((v) => v === "ok").length,
+      sinToken: valores.filter((v) => v === "sin-token").length,
+      fallo: valores.filter((v) => v === "fallo").length,
+    };
+
+    await event.data.ref.update({ envio, envioResumen: resumen });
+    console.log(`Aviso enviado: ${JSON.stringify(resumen)}`);
   }
 );

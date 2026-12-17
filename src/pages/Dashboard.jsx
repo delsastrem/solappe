@@ -3,7 +3,7 @@ import { signOut, updatePassword, reauthenticateWithCredential, EmailAuthProvide
 import { auth, db } from "../firebase";
 import { doc, getDoc, setDoc, deleteDoc, collection, getDocs, updateDoc, addDoc, query, where, serverTimestamp } from "firebase/firestore";
 import Calendario from "./Calendario";
-import { marcarLeido, suscribirAvisos } from "../utils/avisos";
+import { marcarLeido, suscribirAvisos, esParaUsuario } from "../utils/avisos";
 import { suscribirNotificaciones, estadoNotificaciones } from "../utils/notificaciones";
 
 export default function Dashboard() {
@@ -110,7 +110,7 @@ export default function Dashboard() {
     cargarMisAsignaciones();
     cargarCesiones();
     if (user) {
-      const unsub = suscribirAvisos(user.uid, setNotificaciones);
+      const unsub = suscribirAvisos(user.uid, (todas) => setNotificaciones(todas.filter(n => esParaUsuario(n, user.uid))));
       return () => unsub();
     }
   }, []);
@@ -651,6 +651,7 @@ export default function Dashboard() {
                               NUEVO
                             </span>
                           )}
+                          {n.titulo && <p style={{ fontSize: 13, fontWeight: 700, color: "#1a1a2e", margin: "0 0 2px" }}>{n.titulo}</p>}
                           <p style={{ fontSize: 13, color: "#1a1a2e", margin: 0, lineHeight: 1.4 }}>{n.mensaje}</p>
                           <span style={{ fontSize: 11, color: "#aaa", marginTop: 4, display: "block" }}>{formatFecha(n.creadoEn)}</span>
                         </div>

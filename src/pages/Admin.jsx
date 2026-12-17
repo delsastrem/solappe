@@ -7,7 +7,7 @@ import {
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { distribuir, distribuirAmbasQuincenas, getTurnoParaDia } from "../utils/distribucion";
 import Calendario from "./Calendario";
-import { enviarAviso, marcarLeido, suscribirAvisos } from "../utils/avisos";
+import { enviarAviso, marcarLeido, suscribirAvisos, esParaUsuario } from "../utils/avisos";
 import { suscribirNotificaciones, estadoNotificaciones } from "../utils/notificaciones";
 import { guardarCoordinador, quitarCoordinador, getCoordinadoresMes, getResumenCoordinadores } from "../utils/coordinadores";
 
@@ -87,6 +87,11 @@ export default function Admin() {
   const [textoAviso, setTextoAviso] = useState("");
   const [enviandoAviso, setEnviandoAviso] = useState(false);
   const [mensajeAviso, setMensajeAviso] = useState("");
+  const [tituloAviso, setTituloAviso] = useState("");
+  const [destinoAviso, setDestinoAviso] = useState("todos"); // "todos" | "elegir"
+  const [elegidos, setElegidos] = useState([]);
+  const [filtroDestino, setFiltroDestino] = useState("");
+  const [avisoAbierto, setAvisoAbierto] = useState(null);
   const campanaRef = useRef(null);
 
   // Notificaciones push de este dispositivo
@@ -103,7 +108,9 @@ export default function Admin() {
   const nombreMes = new Date(anioProximo, mesProximo - 1, 1)
     .toLocaleString("es-AR", { month: "long" });
 
-  const noLeidas = notificaciones.filter(n => !n.leidoPor?.includes(user?.uid));
+  // Avisos dirigidos a este admin (la campanita); la lista de "enviados" usa todos
+  const misAvisos = notificaciones.filter(n => esParaUsuario(n, user?.uid));
+  const noLeidas = misAvisos.filter(n => !n.leidoPor?.includes(user?.uid));
 
   // Si el permiso ya estaba dado, registrar/renovar el token de este dispositivo en silencio
   useEffect(() => {
@@ -698,25 +705,65 @@ export default function Admin() {
     cargarResumenCoord();
   };
 
-  const handleEnviarAviso = async () => {
+  const handleEnviarAviso = async (soloYo = false) => {
     if (!textoAviso.trim()) return;
+    const destinatarios = soloYo
+      ? [user.uid]
+      : (destinoAviso === "elegir" ? elegidos : []);
+
+    if (!soloYo && destinoAviso === "elegir" && destinatarios.length === 0) {
+      setMensajeAviso("Elegí al menos una persona");
+      return;
+    }
+    if (!soloYo && destinatarios.length === 0) {
+      if (!window.confirm("¿Enviar este aviso a TODOS los usuarios?")) return;
+    }
+
     setEnviandoAviso(true);
     setMensajeAviso("");
     try {
-      await enviarAviso(textoAviso.trim(), user.uid);
+      await enviarAviso(textoAviso.trim(), user.uid, { titulo: tituloAviso, destinatarios });
       setTextoAviso("");
-      setMensajeAviso("✓ Aviso enviado a todos los usuarios");
-      setTimeout(() => setMensajeAviso(""), 3000);
+      setTituloAviso("");
+      setMensajeAviso(
+        soloYo ? "✓ Prueba enviada (solo a vos)"
+          : destinatarios.length === 0 ? "✓ Aviso enviado a todos"
+            : `✓ Aviso enviado a ${destinatarios.length} persona${destinatarios.length > 1 ? "s" : ""}`
+      );
+      setTimeout(() => setMensajeAviso(""), 4000);
     } catch (err) {
       setMensajeAviso("Error al enviar: " + err.message);
     }
     setEnviandoAviso(false);
   };
 
+  const toggleElegido = (id) => {
+    setElegidos(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  // Acuses de recibo: estado de cada destinatario de un aviso
+  const destinatariosDe = (n) =>
+    Array.isArray(n.destinatarios) && n.destinatarios.length > 0
+      ? n.destinatarios
+      : (n.envio ? Object.keys(n.envio) : empleados.map(e => e.id));
+
+  const estadoDestinatario = (n, id) => {
+    if (n.leidoPor?.includes(id)) return "leido";
+    return n.envio?.[id] || "pendiente";
+  };
+
+  const TICKS = {
+    leido: { t: "✓✓", c: "#34b7f1", l: "Leído" },
+    ok: { t: "✓", c: "#999", l: "Push enviado, todavía sin leer" },
+    "sin-token": { t: "📵", c: "#e67e22", l: "Sin push activado (lo ve al abrir la app)" },
+    fallo: { t: "⚠️", c: "#e74c3c", l: "Falló el envío del push" },
+    pendiente: { t: "🕓", c: "#bbb", l: "Enviando..." },
+  };
+
   const handleAbrirCampana = async () => {
     setCampanaAbierta(prev => !prev);
     if (!campanaAbierta && user) {
-      const sinLeer = notificaciones.filter(n => !n.leidoPor?.includes(user.uid));
+      const sinLeer = misAvisos.filter(n => !n.leidoPor?.includes(user.uid));
       for (const n of sinLeer) {
         await marcarLeido(n.id, user.uid);
       }
@@ -1003,13 +1050,13 @@ export default function Admin() {
               <div style={styles.campanaPanel}>
                 <div style={styles.campanaPanelHeader}>
                   <span style={{ fontWeight: 700, fontSize: 14 }}>🔔 Avisos</span>
-                  <span style={{ fontSize: 12, color: "#999" }}>{notificaciones.length} total</span>
+                  <span style={{ fontSize: 12, color: "#999" }}>{misAvisos.length} total</span>
                 </div>
-                {notificaciones.length === 0 ? (
-                  <div style={styles.campanaSinAvisos}>Sin avisos enviados aún</div>
+                {misAvisos.length === 0 ? (
+                  <div style={styles.campanaSinAvisos}>Sin avisos por el momento</div>
                 ) : (
                   <div style={styles.campanaLista}>
-                    {notificaciones.map(n => {
+                    {misAvisos.map(n => {
                       const leido = n.leidoPor?.includes(user?.uid);
                       return (
                         <div key={n.id} style={{
@@ -1017,6 +1064,7 @@ export default function Admin() {
                           background: leido ? "white" : "#f0f4ff",
                           borderLeft: leido ? "3px solid #eee" : "3px solid #3f51b5",
                         }}>
+                          {n.titulo && <p style={{ fontSize: 13, fontWeight: 700, color: "#1a1a2e", margin: "0 0 2px" }}>{n.titulo}</p>}
                           <p style={{ fontSize: 13, color: "#1a1a2e", margin: 0, lineHeight: 1.4 }}>{n.mensaje}</p>
                           <span style={{ fontSize: 11, color: "#aaa", marginTop: 4, display: "block" }}>{formatFecha(n.creadoEn)}</span>
                         </div>
@@ -1104,10 +1152,89 @@ export default function Admin() {
 
             {/* ── SECCIÓN AVISOS ── */}
             <div style={styles.card}>
-              <h2 style={styles.cardTitle}>📢 Enviar aviso a todos</h2>
+              <h2 style={styles.cardTitle}>📢 Enviar aviso</h2>
               <p style={{ fontSize: 13, color: "#666", marginBottom: 12 }}>
-                El aviso le llega como notificación a todos los usuarios de la app (empleados y admins).
+                Le llega como notificación push (si activó las notificaciones) y queda en la campanita de la app.
               </p>
+
+              <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+                {[["todos", "👥 A todos"], ["elegir", "🎯 Elegir personas"]].map(([v, label]) => (
+                  <button
+                    key={v}
+                    style={{
+                      padding: "8px 14px", borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: "pointer",
+                      border: `1px solid ${destinoAviso === v ? "#3f51b5" : "#ddd"}`,
+                      background: destinoAviso === v ? "#3f51b5" : "white",
+                      color: destinoAviso === v ? "white" : "#555",
+                    }}
+                    onClick={() => setDestinoAviso(v)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {destinoAviso === "elegir" && (
+                <div style={{ border: "1px solid #e8eaf6", borderRadius: 8, padding: 10, marginBottom: 12, background: "#f8f9ff" }}>
+                  <input
+                    style={{ ...styles.input, marginBottom: 8 }}
+                    placeholder="Buscar por apellido o nombre..."
+                    value={filtroDestino}
+                    onChange={e => setFiltroDestino(e.target.value)}
+                  />
+                  <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <button
+                      style={{ padding: "4px 10px", borderRadius: 6, fontSize: 12, cursor: "pointer", border: "1px solid #ddd", background: "white" }}
+                      onClick={() => setElegidos(empleados.filter(e => e.fcmTokens?.length > 0).map(e => e.id))}
+                    >
+                      Solo con push activo
+                    </button>
+                    <button
+                      style={{ padding: "4px 10px", borderRadius: 6, fontSize: 12, cursor: "pointer", border: "1px solid #ddd", background: "white" }}
+                      onClick={() => setElegidos(empleados.map(e => e.id))}
+                    >
+                      Todos
+                    </button>
+                    <button
+                      style={{ padding: "4px 10px", borderRadius: 6, fontSize: 12, cursor: "pointer", border: "1px solid #ddd", background: "white" }}
+                      onClick={() => setElegidos([])}
+                    >
+                      Ninguno
+                    </button>
+                    <span style={{ fontSize: 12, color: "#666", marginLeft: "auto" }}>
+                      {elegidos.length} elegido{elegidos.length !== 1 ? "s" : ""}
+                    </span>
+                  </div>
+                  <div style={{ maxHeight: 220, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+                    {empleados
+                      .filter(e => `${e.apellido} ${e.nombre}`.toLowerCase().includes(filtroDestino.toLowerCase()))
+                      .map(e => (
+                        <label
+                          key={e.id}
+                          style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 4px", fontSize: 13, cursor: "pointer", borderRadius: 6, background: elegidos.includes(e.id) ? "#e8eaf6" : "transparent" }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={elegidos.includes(e.id)}
+                            onChange={() => toggleElegido(e.id)}
+                          />
+                          <span style={{ flex: 1 }}>{e.apellido}, {e.nombre}</span>
+                          {!(e.fcmTokens?.length > 0) && (
+                            <span style={{ fontSize: 11, color: "#e67e22" }} title="No activó las notificaciones push">📵 sin push</span>
+                          )}
+                        </label>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              <input
+                style={{ ...styles.input, marginBottom: 8 }}
+                placeholder="Título (opcional)"
+                value={tituloAviso}
+                onChange={e => setTituloAviso(e.target.value)}
+                maxLength={60}
+              />
               <textarea
                 style={{ ...styles.input, minHeight: 80, resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
                 placeholder="Escribí el aviso acá..."
@@ -1123,33 +1250,92 @@ export default function Admin() {
                   </span>
                 )}
               </div>
-              <button
-                style={{ ...styles.boton, background: "#3f51b5", marginTop: 12, width: mobile ? "100%" : "auto" }}
-                onClick={handleEnviarAviso}
-                disabled={enviandoAviso || !textoAviso.trim()}
-              >
-                {enviandoAviso ? "Enviando..." : "📢 Enviar aviso"}
-              </button>
+              <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                <button
+                  style={{ ...styles.boton, background: "#3f51b5", width: mobile ? "100%" : "auto" }}
+                  onClick={() => handleEnviarAviso(false)}
+                  disabled={enviandoAviso || !textoAviso.trim()}
+                >
+                  {enviandoAviso ? "Enviando..." : destinoAviso === "todos" ? "📢 Enviar a todos" : `📩 Enviar a ${elegidos.length}`}
+                </button>
+                <button
+                  style={{ ...styles.boton, background: "#7f8c8d", width: mobile ? "100%" : "auto" }}
+                  onClick={() => handleEnviarAviso(true)}
+                  disabled={enviandoAviso || !textoAviso.trim()}
+                  title="Manda el aviso solo a tu usuario para probar"
+                >
+                  🧪 Probar solo conmigo
+                </button>
+              </div>
+
               {notificaciones.length > 0 && (
                 <div style={{ marginTop: 20 }}>
-                  <h3 style={{ fontSize: 14, fontWeight: 700, color: "#1a1a2e", marginBottom: 10 }}>
+                  <h3 style={{ fontSize: 14, fontWeight: 700, color: "#1a1a2e", marginBottom: 4 }}>
                     Avisos enviados ({notificaciones.length})
                   </h3>
+                  <p style={{ fontSize: 11, color: "#999", marginBottom: 10 }}>
+                    ✓ push enviado · <span style={{ color: "#34b7f1", fontWeight: 700 }}>✓✓</span> leído en la app · 📵 sin push activado · ⚠️ falló. Tocá un aviso para ver el detalle por persona.
+                  </p>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     {notificaciones.map(n => {
                       const admin = mapaEmpleados[n.creadoPor];
-                      const leidos = n.leidoPor?.length || 0;
+                      const dests = destinatariosDe(n);
+                      const estados = dests.map(id => estadoDestinatario(n, id));
+                      const cuenta = (k) => estados.filter(e => e === k).length;
+                      const leidos = cuenta("leido");
+                      const abierto = avisoAbierto === n.id;
+                      const aTodos = !(Array.isArray(n.destinatarios) && n.destinatarios.length > 0);
                       return (
-                        <div key={n.id} style={styles.avisoItem}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                            <p style={{ fontSize: 13, color: "#1a1a2e", margin: 0, flex: 1, lineHeight: 1.5 }}>{n.mensaje}</p>
-                            <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 6, background: "#e8eaf6", color: "#3f51b5", whiteSpace: "nowrap" }}>
-                              {leidos} leído{leidos !== 1 ? "s" : ""}
+                        <div
+                          key={n.id}
+                          style={{ ...styles.avisoItem, cursor: "pointer" }}
+                          onClick={() => setAvisoAbierto(abierto ? null : n.id)}
+                        >
+                          {n.titulo && <div style={{ fontSize: 13, fontWeight: 700, color: "#1a1a2e", marginBottom: 2 }}>{n.titulo}</div>}
+                          <p style={{ fontSize: 13, color: "#1a1a2e", margin: 0, lineHeight: 1.5 }}>{n.mensaje}</p>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
+                            <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 6, background: "#e8f6fd", color: "#34b7f1" }}>
+                              ✓✓ {leidos}/{dests.length} leído{leidos !== 1 ? "s" : ""}
                             </span>
+                            {cuenta("ok") > 0 && (
+                              <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#f0f0f0", color: "#777" }}>
+                                ✓ {cuenta("ok")} sin leer
+                              </span>
+                            )}
+                            {cuenta("sin-token") > 0 && (
+                              <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#fef5e7", color: "#e67e22" }}>
+                                📵 {cuenta("sin-token")} sin push
+                              </span>
+                            )}
+                            {cuenta("fallo") > 0 && (
+                              <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#fdf2f2", color: "#e74c3c" }}>
+                                ⚠️ {cuenta("fallo")} falló
+                              </span>
+                            )}
+                            {cuenta("pendiente") > 0 && (
+                              <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#f5f5f5", color: "#aaa" }}>
+                                🕓 {cuenta("pendiente")} enviando
+                              </span>
+                            )}
                           </div>
-                          <div style={{ fontSize: 11, color: "#aaa", marginTop: 4 }}>
-                            {admin ? `${admin.apellido}, ${admin.nombre}` : "Admin"} · {formatFecha(n.creadoEn)}
+                          <div style={{ fontSize: 11, color: "#aaa", marginTop: 6 }}>
+                            {admin ? `${admin.apellido}, ${admin.nombre}` : "Admin"} · {formatFecha(n.creadoEn)} · {aTodos ? "a todos" : `a ${dests.length} persona${dests.length > 1 ? "s" : ""}`}
                           </div>
+                          {abierto && (
+                            <div style={{ marginTop: 10, borderTop: "1px solid #e8eaf6", paddingTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+                              {dests
+                                .map(id => ({ id, e: mapaEmpleados[id], est: estadoDestinatario(n, id) }))
+                                .sort((x, y) => (x.e?.apellido || "").localeCompare(y.e?.apellido || ""))
+                                .map(({ id, e, est }) => (
+                                  <div key={id} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, gap: 8 }}>
+                                    <span style={{ color: "#1a1a2e" }}>{e ? `${e.apellido}, ${e.nombre}` : id}</span>
+                                    <span style={{ color: TICKS[est]?.c, fontWeight: 600, textAlign: "right" }}>
+                                      {TICKS[est]?.t} {TICKS[est]?.l}
+                                    </span>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
