@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { db, auth } from "../firebase";
-import { collection, getDocs, addDoc, query, where } from "firebase/firestore";
+import { collection, getDocs, addDoc, query, where, doc, getDoc } from "firebase/firestore";
 import { getTurnoParaDia } from "../utils/distribucion";
 import { getCoordinadoresMes } from "../utils/coordinadores";
 import html2canvas from "html2canvas";
@@ -12,6 +12,9 @@ const COLORES_TURNO = {
   franco: { bg: "#f5f5f5", border: "#ccc", texto: "#999", label: "Franco" },
 };
 
+// Día excluido del reparto (ej: 1/1, todos entran 21hs del día anterior)
+const COLOR_EXCEPCION = { bg: "#fffbea", border: "#f1c40f", texto: "#b7791f", label: "Sin reparto" };
+
 const LABEL_ESP = { MONTAJE: "Montaje", MOTORES: "Motores", AVIONICA: "Avionica" };
 
 const isMobile = () => window.innerWidth < 640;
@@ -21,6 +24,7 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
   const [empleados, setEmpleados] = useState({});
   const [asistencias, setAsistencias] = useState({});
   const [coordinadores, setCoordinadores] = useState({});
+  const [excepciones, setExcepciones] = useState({}); // { "2027-1": [{dia, leyenda}] }
   const [vista, setVista] = useState(isMobile() ? "lista" : "calendario");
   const [mobile, setMobile] = useState(isMobile());
   const [descargando, setDescargando] = useState(false);
@@ -59,6 +63,19 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
 
   useEffect(() => {
     cargarAsistencias();
+  }, []);
+
+  // Días excluidos del reparto (con su leyenda), cargados una vez
+  useEffect(() => {
+    const cargarExcepciones = async () => {
+      try {
+        const snap = await getDoc(doc(db, "config", "excepciones"));
+        if (snap.exists()) setExcepciones(snap.data());
+      } catch (e) {
+        console.error("No se pudieron cargar las excepciones:", e);
+      }
+    };
+    cargarExcepciones();
   }, []);
 
   useEffect(() => {
@@ -144,7 +161,8 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
     const fecha = new Date(anio, mes - 1, dia);
     const turno = getTurnoParaDia(fecha);
     const asignados = mapaDias[dia] || [];
-    return { turno, asignados };
+    const excepcion = (excepciones[`${anio}-${mes}`] || []).find(x => x.dia === dia) || null;
+    return { turno, asignados, excepcion };
   };
 
   const diasDelComp = compSeleccionado
@@ -356,8 +374,8 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
       celdas.push(<div key={`v${i}`} />);
     }
     for (let dia = 1; dia <= diasDelMes; dia++) {
-      const { turno, asignados } = getDiaInfo(dia);
-      const color = COLORES_TURNO[turno];
+      const { turno, asignados, excepcion } = getDiaInfo(dia);
+      const color = excepcion ? COLOR_EXCEPCION : COLORES_TURNO[turno];
       const esHoy = dia === ahora.getDate() && mes === ahora.getMonth() + 1 && anio === ahora.getFullYear();
       const reemplazantes = getReemplazantes(dia);
       const hayConfirmados = asignados.some(a => estaConfirmado(dia, a.empleadoId)) || reemplazantes.length > 0;
@@ -373,9 +391,14 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
           <div style={styles.celdaHeader}>
             <span style={{ fontWeight: 700, fontSize: 13, color: esHoy ? "#c0392b" : "#1a1a2e" }}>{dia}</span>
             <span style={{ fontSize: 9, color: hayConfirmados ? "#27ae60" : color.texto, fontWeight: 600, lineHeight: 1.2, textAlign: "right" }}>
-              {turno !== "franco" ? turno : "F"}
+              {excepcion ? "📌" : turno !== "franco" ? turno : "F"}
             </span>
           </div>
+          {excepcion && (
+            <div style={{ fontSize: 9, color: "#b7791f", lineHeight: 1.2, marginTop: 2 }}>
+              Todos
+            </div>
+          )}
           {(asignados.length > 0 || reemplazantes.length > 0 || chipCoord) && (
             <div style={styles.asignadosList}>
               {asignados
@@ -402,11 +425,11 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
   const renderLista = () => {
     const dias = [];
     for (let dia = 1; dia <= diasDelMes; dia++) {
-      const { turno, asignados } = getDiaInfo(dia);
+      const { turno, asignados, excepcion } = getDiaInfo(dia);
       const reemplazantes = getReemplazantes(dia);
       const chipCoord = renderChipCoordinador(dia, true);
-      if (asignados.length === 0 && reemplazantes.length === 0 && !chipCoord && turno === "franco") continue;
-      const color = COLORES_TURNO[turno];
+      if (asignados.length === 0 && reemplazantes.length === 0 && !chipCoord && !excepcion && turno === "franco") continue;
+      const color = excepcion ? COLOR_EXCEPCION : COLORES_TURNO[turno];
       const fecha = new Date(anio, mes - 1, dia);
       const nombreDia = fecha.toLocaleString("es-AR", { weekday: "short" });
       const hayConfirmados = asignados.some(a => estaConfirmado(dia, a.empleadoId)) || reemplazantes.length > 0;
@@ -427,8 +450,11 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
             </div>
           </div>
           <div style={styles.listaEmpleados}>
+            {excepcion && (
+              <span style={{ color: "#b7791f", fontSize: 13, fontWeight: 600 }}>📌 {excepcion.leyenda}</span>
+            )}
             {asignados.length === 0 && reemplazantes.length === 0 && !chipCoord ? (
-              <span style={{ color: "#999", fontSize: 13 }}>Sin asignados</span>
+              excepcion ? null : <span style={{ color: "#999", fontSize: 13 }}>Sin asignados</span>
             ) : (
               <>
                 {asignados
@@ -608,6 +634,11 @@ export default function Calendario({ esAdmin, solicitudesEnviadas = [], solicitu
             {renderLista()}
           </div>
         )}
+        {(excepciones[`${anio}-${mes}`] || []).map(x => (
+          <div key={x.dia} style={{ marginTop: 10, padding: "8px 12px", borderRadius: 8, background: "#fffbea", border: "1px solid #f1c40f", color: "#856404", fontSize: 12 }}>
+            📌 <strong>{x.dia}/{mes}:</strong> {x.leyenda}
+          </div>
+        ))}
       </div>
     </div>
   );

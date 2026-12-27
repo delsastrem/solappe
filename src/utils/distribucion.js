@@ -24,11 +24,14 @@ export function getTurnoParaDia(fecha) {
   return CICLO[diaCiclo].turno;
 }
 
-export function getDiasQuincena(anio, mes, quincena) {
+// diasExcluidos: números de día del mes que NO se reparten (ej: [1]).
+// Por defecto vacío: todo funciona como siempre.
+export function getDiasQuincena(anio, mes, quincena, diasExcluidos = []) {
   const dias = [];
   const inicio = quincena === 1 ? 1 : 16;
   const fin = quincena === 1 ? 15 : new Date(anio, mes, 0).getDate();
   for (let d = inicio; d <= fin; d++) {
+    if (diasExcluidos.includes(d)) continue;
     const fecha = new Date(anio, mes - 1, d);
     const turno = getTurnoParaDia(fecha);
     if (turno !== "franco") {
@@ -178,8 +181,8 @@ export function distribuirAmbasQuincenas(inscriptos, anio, mes, historialDescart
 }
 
 // historialAsignaciones = { uid: totalDiasHistoricos }
-export function distribuir(seleccionados, anio, mes, quincena, historialAsignaciones = {}) {
-  const dias = getDiasQuincena(anio, mes, quincena);
+export function distribuir(seleccionados, anio, mes, quincena, historialAsignaciones = {}, diasExcluidos = []) {
+  const dias = getDiasQuincena(anio, mes, quincena, diasExcluidos);
   const asignaciones = {};
   seleccionados.forEach(e => { asignaciones[e.empleadoId] = []; });
 

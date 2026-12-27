@@ -38,6 +38,9 @@ export default function Admin() {
   const [seccion, setSeccion] = useState("empleados");
   const [distribuyendo, setDistribuyendo] = useState(false);
   const [mensajeDistribucion, setMensajeDistribucion] = useState("");
+  // Excepción de distribución: días del mes que no se reparten (ej: "1")
+  const [excluirTxt, setExcluirTxt] = useState("");
+  const [leyendaExcluir, setLeyendaExcluir] = useState("");
   const [mobile, setMobile] = useState(window.innerWidth < 640);
   const [passActual, setPassActual] = useState("");
   const [passNueva, setPassNueva] = useState("");
@@ -458,7 +461,19 @@ export default function Admin() {
   };
 
   const ejecutarDistribucion = async () => {
-    if (!confirm(`¿Ejecutar la distribución para ${nombreMes} ${anioProximo}?`)) return;
+    // Días a excluir del reparto (opcional). Ej: "1" o "1, 2"
+    const diasEnMes = new Date(anioProximo, mesProximo, 0).getDate();
+    const diasExcluidos = [...new Set(
+      excluirTxt.split(/[^0-9]+/).map(x => parseInt(x, 10)).filter(n => n >= 1 && n <= diasEnMes)
+    )].sort((x, y) => x - y);
+    if (excluirTxt.trim() && diasExcluidos.length === 0) {
+      setMensajeDistribucion(`Error: "${excluirTxt}" no es un día válido de ${nombreMes}. Ej: 1`);
+      return;
+    }
+    const textoExcl = diasExcluidos.length > 0
+      ? `\n\nSe EXCLUYE del reparto el día ${diasExcluidos.join(", ")}.`
+      : "";
+    if (!confirm(`¿Ejecutar la distribución para ${nombreMes} ${anioProximo}?${textoExcl}`)) return;
     setDistribuyendo(true);
     setMensajeDistribucion("");
     try {
@@ -485,16 +500,24 @@ export default function Admin() {
         const data = d.data();
         return data.mes === mesProximo && data.anio === anioProximo;
       });
+      // Guardar (o limpiar) la excepción del mes para que el calendario muestre la leyenda.
+      // Se hace ANTES de borrar la distribución anterior, así si falla no se pierde nada.
+      await setDoc(doc(db, "config", "excepciones"), {
+        [`${anioProximo}-${mesProximo}`]: diasExcluidos.map(dia => ({
+          dia,
+          leyenda: leyendaExcluir.trim() || "Día sin reparto de solape",
+        })),
+      }, { merge: true });
       for (const d of borrar) await deleteDoc(doc(db, "asignaciones", d.id));
       const { q1, q2 } = distribuirAmbasQuincenas(inscriptos, anioProximo, mesProximo, historial, mapaEspecialidades);
       const inscKey = `${anioProximo}-${mesProximo}`;
-      const asignacionesQ1 = distribuir(q1.seleccionados, anioProximo, mesProximo, 1, historialAsignaciones);
+      const asignacionesQ1 = distribuir(q1.seleccionados, anioProximo, mesProximo, 1, historialAsignaciones, diasExcluidos);
       for (const [empleadoId, dias] of Object.entries(asignacionesQ1)) {
         await setDoc(doc(db, "asignaciones", `${empleadoId}_${inscKey}_q1`), {
           empleadoId, mes: mesProximo, anio: anioProximo, quincena: 1, dias,
         });
       }
-      const asignacionesQ2 = distribuir(q2.seleccionados, anioProximo, mesProximo, 2, historialAsignaciones);
+      const asignacionesQ2 = distribuir(q2.seleccionados, anioProximo, mesProximo, 2, historialAsignaciones, diasExcluidos);
       for (const [empleadoId, dias] of Object.entries(asignacionesQ2)) {
         await setDoc(doc(db, "asignaciones", `${empleadoId}_${inscKey}_q2`), {
           empleadoId, mes: mesProximo, anio: anioProximo, quincena: 2, dias,
@@ -1369,6 +1392,27 @@ export default function Admin() {
               {!inscripcionAbierta && (
                 <div style={{ marginTop: 16 }}>
                   {mensajeDistribucion && <p style={styles.mensajeOk}>{mensajeDistribucion}</p>}
+                  <div style={{ border: "1px dashed #f1c40f", background: "#fffbea", borderRadius: 8, padding: 12, marginBottom: 8 }}>
+                    <p style={{ fontSize: 13, fontWeight: 700, color: "#856404", margin: "0 0 6px" }}>
+                      📌 Excepción (opcional)
+                    </p>
+                    <p style={{ fontSize: 12, color: "#856404", margin: "0 0 8px" }}>
+                      Días de {nombreMes} que NO se reparten (ej: 1). Se reparte como si ese día no existiera y en el calendario aparece con la leyenda. Si lo dejás vacío, la distribución sale normal.
+                    </p>
+                    <input
+                      style={{ ...styles.input, marginBottom: 6 }}
+                      placeholder="Días a excluir (ej: 1)"
+                      value={excluirTxt}
+                      onChange={e => setExcluirTxt(e.target.value)}
+                    />
+                    <input
+                      style={styles.input}
+                      placeholder="Leyenda para el calendario (ej: Todos entran 21hs del día anterior, no se paga como solape)"
+                      value={leyendaExcluir}
+                      onChange={e => setLeyendaExcluir(e.target.value)}
+                      maxLength={120}
+                    />
+                  </div>
                   <button
                     style={{ ...styles.boton, background: "#1a1a2e", marginTop: 8, width: mobile ? "100%" : "auto" }}
                     onClick={ejecutarDistribucion}
