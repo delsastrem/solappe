@@ -53,6 +53,8 @@ export default function Admin() {
   const [solicitudesPendientes, setSolicitudesPendientes] = useState([]);
   // Pendientes de OTROS empleados (el admin puede resolverlas en su nombre)
   const [solicitudesOtros, setSolicitudesOtros] = useState([]);
+  const [cesionesOtras, setCesionesOtras] = useState([]); // cesiones pendientes de cualquier empleado
+  const [procesandoCesion, setProcesandoCesion] = useState(null);
   // Cambios agrupados por mes
   const [cambiosPorMes, setCambiosPorMes] = useState([]);
   const [mesCambioSeleccionado, setMesCambioSeleccionado] = useState(null);
@@ -248,6 +250,64 @@ export default function Admin() {
         .filter(s => s.receptorId !== user.uid && s.estado === "pendiente")
         .sort((a, b) => new Date(a.creadoEn) - new Date(b.creadoEn)) // las más viejas primero
     );
+    // Cesiones pendientes (el admin puede resolverlas por el receptor)
+    const snapCes = await getDocs(collection(db, "cesiones"));
+    setCesionesOtras(
+      snapCes.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(c => c.estado === "pendiente")
+        .sort((x, y) => new Date(x.creadoEn) - new Date(y.creadoEn))
+    );
+  };
+
+  // Aprobar/rechazar una cesión en nombre del receptor (mismo efecto que si la aceptara él)
+  const responderCesionAdmin = async (cesion, aceptar) => {
+    const ced = mapaEmpleados[cesion.cedorId];
+    const rec = mapaEmpleados[cesion.receptorId];
+    const nCed = ced ? `${ced.apellido}, ${ced.nombre}` : "el cedente";
+    const nRec = rec ? `${rec.apellido}, ${rec.nombre}` : "el receptor";
+    const txt = aceptar
+      ? `¿Aprobar por ${nRec} la cesión del día ${cesion.diaLabel} (${cesion.diaTurno}) de ${nCed}?\nEl día pasa a nombre de ${nRec}.`
+      : `¿Rechazar por ${nRec} la cesión del día ${cesion.diaLabel} de ${nCed}?`;
+    if (!window.confirm(txt)) return;
+    setProcesandoCesion(cesion.id);
+    try {
+      if (aceptar) {
+        const cedorSnap = await getDoc(doc(db, "asignaciones", cesion.asigId));
+        if (!cedorSnap.exists()) throw new Error("No se encontró la asignación del cedente. No se hizo ningún cambio.");
+        const diasCedor = cedorSnap.data().dias;
+        const diaATransferir = diasCedor.find(d => d.label === cesion.diaLabel && d.turno === cesion.diaTurno);
+        if (!diaATransferir) throw new Error("El cedente ya no tiene ese día asignado. No se hizo ningún cambio.");
+
+        const mesNum = new Date(cesion.diaFecha).getMonth() + 1;
+        const anioNum = new Date(cesion.diaFecha).getFullYear();
+        const quincenaNum = new Date(cesion.diaFecha).getDate() <= 15 ? 1 : 2;
+        const receptorAsigId = `${cesion.receptorId}_${anioNum}-${mesNum}_q${quincenaNum}`;
+        const receptorSnap = await getDoc(doc(db, "asignaciones", receptorAsigId));
+
+        // Primero lo del receptor y recién después sacar del cedente (si algo falla no se pierde el día)
+        if (receptorSnap.exists()) {
+          await updateDoc(doc(db, "asignaciones", receptorAsigId), { dias: [...receptorSnap.data().dias, diaATransferir] });
+        } else {
+          await setDoc(doc(db, "asignaciones", receptorAsigId), {
+            empleadoId: cesion.receptorId, mes: mesNum, anio: anioNum, quincena: quincenaNum,
+            dias: [diaATransferir],
+          });
+        }
+        await updateDoc(doc(db, "asignaciones", cesion.asigId), {
+          dias: diasCedor.filter(d => !(d.label === cesion.diaLabel && d.turno === cesion.diaTurno)),
+        });
+      }
+      await updateDoc(doc(db, "cesiones", cesion.id), {
+        estado: aceptar ? "aceptada" : "rechazada",
+        respondidoEn: new Date().toISOString(),
+        resueltoPorAdminId: user.uid,
+      });
+      await cargarSolicitudes();
+    } catch (err) {
+      alert("Error: " + err.message);
+    }
+    setProcesandoCesion(null);
   };
 
   // Cargar historial agrupado por mes
@@ -806,7 +866,7 @@ export default function Admin() {
     return p;
   };
 
-  const totalPendientesCambios = solicitudesPendientes.length + solicitudesOtros.length;
+  const totalPendientesCambios = solicitudesPendientes.length + solicitudesOtros.length + cesionesOtras.length;
 
   const labelTab = (s) => {
     if (s === "empleados") return "👥 Empleados";
@@ -1814,6 +1874,53 @@ export default function Admin() {
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                   {solicitudesOtros.map(s => renderSolicitudCard(s, true, true))}
+                </div>
+              )}
+            </div>
+
+            {/* Cesiones pendientes: el admin puede resolverlas por el receptor */}
+            <div style={styles.card}>
+              <h2 style={styles.cardTitle}>
+                🤝 Cesiones pendientes
+                <span style={{ fontSize: 12, fontWeight: 400, color: "#999", marginLeft: 8 }}>
+                  ({cesionesOtras.length})
+                </span>
+              </h2>
+              <p style={{ fontSize: 12, color: "#999", marginBottom: 12, fontStyle: "italic" }}>
+                Un compañero cede un día a otro y el receptor tiene que aceptar. Si no puede hacerlo desde su celular, podés aprobarla o rechazarla por él.
+              </p>
+              {cesionesOtras.length === 0 ? (
+                <div style={styles.aviso}>No hay cesiones pendientes.</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {cesionesOtras.map(c => {
+                    const ced = mapaEmpleados[c.cedorId];
+                    const rec = mapaEmpleados[c.receptorId];
+                    return (
+                      <div key={c.id} style={styles.solicitudCard}>
+                        <div style={{ flex: 1 }}>
+                          <p style={{ fontSize: 13, color: "#1a1a2e", margin: 0, lineHeight: 1.5 }}>
+                            <strong>{ced ? `${ced.apellido}, ${ced.nombre}` : "?"}</strong> le cede el día{" "}
+                            <strong>{c.diaLabel} ({c.diaTurno})</strong> a{" "}
+                            <strong>{rec ? `${rec.apellido}, ${rec.nombre}` : "?"}</strong>
+                          </p>
+                          {c.creadoEn && (
+                            <p style={{ fontSize: 11, color: "#aaa", marginTop: 4 }}>
+                              Enviada el {new Date(c.creadoEn).toLocaleDateString("es-AR")}
+                            </p>
+                          )}
+                        </div>
+                        <div style={styles.solicitudBotones}>
+                          <button style={styles.botonAceptar} onClick={() => responderCesionAdmin(c, true)} disabled={procesandoCesion === c.id}>
+                            {procesandoCesion === c.id ? "..." : "✓ Aprobar"}
+                          </button>
+                          <button style={styles.botonRechazar} onClick={() => responderCesionAdmin(c, false)} disabled={procesandoCesion === c.id}>
+                            ✕ Rechazar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
